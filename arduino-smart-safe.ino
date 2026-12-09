@@ -75,7 +75,7 @@ void setup()
 void loop()
 {
     watchdogManager.resetWatchdog();
+    bleComms.update();
     safeController.update();
     uartComms.update();
-    bleComms.update();
 }

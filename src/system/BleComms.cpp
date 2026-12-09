@@ -56,6 +56,7 @@ bool BleComms::begin()
     if (!BLE.begin())
     {
         isBleStarted = false;
+        Serial.println(F("[BLE] Hardware initialization failed."));
         return false;
     }
 
@@ -75,11 +76,14 @@ bool BleComms::begin()
     {
         BLE.advertise();
         isAdvertisingActive = true;
+        Serial.print(F("[BLE] Advertising started. Stored trusted devices: "));
+        Serial.println(trustedDeviceCount);
     }
     else
     {
         BLE.stopAdvertise();
         isAdvertisingActive = false;
+        Serial.println(F("[BLE] No trusted devices found. Waiting for 'B' pairing window."));
     }
 
     isBleStarted = true;
@@ -126,12 +130,9 @@ void BleComms::startAddDeviceWindow()
     BLE.advertise();
     isAdvertisingActive = true;
 
-    // 3. Notify screen and queue event
+    // 3. Queue event for SafeController UI
     pendingEvent = BleEvent::ADD_DEVICE_STARTED;
-    if (screen != nullptr)
-    {
-        screen->print("Add BT Device: 60s", 0);
-    }
+    Serial.println(F("[BLE] Add-device window opened (60s). Advertising..."));
 }
 
 void BleComms::cancelAddDeviceWindow()
@@ -151,7 +152,7 @@ void BleComms::clearTrustedDevices()
     // 1. Remove individual device keys from KVStore
     for (uint8_t deviceIndex = 0; deviceIndex < maxTrustedDevices; deviceIndex++)
     {
-        char storageKey[16];
+        char storageKey[24];
         snprintf(storageKey, sizeof(storageKey), "%s%u", kvDeviceKeyPrefix, deviceIndex);
         kv_remove(storageKey);
         trustedDeviceAddresses[deviceIndex][0] = '\0';
@@ -166,6 +167,7 @@ void BleComms::clearTrustedDevices()
     {
         stopAdvertising();
     }
+    Serial.println(F("[BLE] All trusted devices cleared from Flash."));
 }
 
 bool BleComms::isAddingNewDeviceMode() const
@@ -211,6 +213,9 @@ void BleComms::loadTrustedDevices()
     if (status != MBED_SUCCESS || storedCount > maxTrustedDevices)
     {
         trustedDeviceCount = 0;
+        Serial.print(F("[BLE] KVStore load status: "));
+        Serial.print(status);
+        Serial.println(F(" (no saved devices or empty)."));
         return;
     }
 
@@ -218,7 +223,7 @@ void BleComms::loadTrustedDevices()
     trustedDeviceCount = 0;
     for (uint8_t deviceIndex = 0; deviceIndex < storedCount; deviceIndex++)
     {
-        char storageKey[16];
+        char storageKey[24];
         snprintf(storageKey, sizeof(storageKey), "%s%u", kvDeviceKeyPrefix, deviceIndex);
 
         char addressBuffer[macAddressLength];
@@ -229,21 +234,30 @@ void BleComms::loadTrustedDevices()
             addressBuffer[sizeof(addressBuffer) - 1] = '\0';
             strncpy(trustedDeviceAddresses[trustedDeviceCount], addressBuffer, macAddressLength);
             trustedDeviceAddresses[trustedDeviceCount][macAddressLength - 1] = '\0';
+            Serial.print(F("[BLE] Loaded trusted device ["));
+            Serial.print(trustedDeviceCount);
+            Serial.print(F("]: "));
+            Serial.println(trustedDeviceAddresses[trustedDeviceCount]);
             trustedDeviceCount++;
         }
     }
+    Serial.print(F("[BLE] Total trusted devices loaded from Flash: "));
+    Serial.println(trustedDeviceCount);
 }
 
 bool BleComms::saveTrustedDevice(const char *deviceAddress)
 {
-    if (deviceAddress == nullptr || deviceAddress[0] == '\0')
+    if (deviceAddress == nullptr || strlen(deviceAddress) == 0)
     {
+        Serial.println(F("[BLE] Cannot save empty MAC address."));
         return false;
     }
 
     // 1. Skip if already authorized
     if (isDeviceTrusted(deviceAddress))
     {
+        Serial.print(F("[BLE] Device already in allowlist: "));
+        Serial.println(deviceAddress);
         return true;
     }
 
@@ -254,7 +268,7 @@ bool BleComms::saveTrustedDevice(const char *deviceAddress)
         for (uint8_t deviceIndex = 0; deviceIndex < maxTrustedDevices - 1; deviceIndex++)
         {
             strncpy(trustedDeviceAddresses[deviceIndex], trustedDeviceAddresses[deviceIndex + 1], macAddressLength);
-            char storageKey[16];
+            char storageKey[24];
             snprintf(storageKey, sizeof(storageKey), "%s%u", kvDeviceKeyPrefix, deviceIndex);
             kv_set(storageKey, trustedDeviceAddresses[deviceIndex], strlen(trustedDeviceAddresses[deviceIndex]) + 1, 0);
         }
@@ -270,18 +284,35 @@ bool BleComms::saveTrustedDevice(const char *deviceAddress)
     strncpy(trustedDeviceAddresses[insertIndex], deviceAddress, macAddressLength);
     trustedDeviceAddresses[insertIndex][macAddressLength - 1] = '\0';
 
-    char targetKey[16];
+    char targetKey[24];
     snprintf(targetKey, sizeof(targetKey), "%s%u", kvDeviceKeyPrefix, insertIndex);
-    kv_set(targetKey, trustedDeviceAddresses[insertIndex], strlen(trustedDeviceAddresses[insertIndex]) + 1, 0);
+    int deviceStatus = kv_set(targetKey, trustedDeviceAddresses[insertIndex], strlen(trustedDeviceAddresses[insertIndex]) + 1, 0);
 
     // 4. Update stored device count
-    kv_set(kvDeviceCountKey, &trustedDeviceCount, sizeof(trustedDeviceCount), 0);
-    return true;
+    int countStatus = kv_set(kvDeviceCountKey, &trustedDeviceCount, sizeof(trustedDeviceCount), 0);
+
+    bool saveSucceeded = (deviceStatus == MBED_SUCCESS && countStatus == MBED_SUCCESS);
+    if (saveSucceeded)
+    {
+        Serial.print(F("[BLE] Saved new trusted device to Flash ["));
+        Serial.print(insertIndex);
+        Serial.print(F("]: "));
+        Serial.println(trustedDeviceAddresses[insertIndex]);
+    }
+    else
+    {
+        Serial.print(F("[BLE] Flash save error. deviceStatus: "));
+        Serial.print(deviceStatus);
+        Serial.print(F(", countStatus: "));
+        Serial.println(countStatus);
+    }
+
+    return saveSucceeded;
 }
 
 bool BleComms::isDeviceTrusted(const char *deviceAddress) const
 {
-    if (deviceAddress == nullptr)
+    if (deviceAddress == nullptr || strlen(deviceAddress) == 0)
     {
         return false;
     }
@@ -308,28 +339,47 @@ void BleComms::updateConnectionState()
         String centralAddressString = central.address();
         const char *centralAddress = centralAddressString.c_str();
 
+        Serial.print(F("[BLE] Central connected. Address: "));
+        Serial.println(centralAddress);
+
         // 1a. In add-device mode, save and authorize this device
         if (isAddingNewDevice)
         {
-            saveTrustedDevice(centralAddress);
-            isAddingNewDevice = false;
-            addDeviceWindowStartMs = 0;
-            isDeviceConnected = true;
-
-            stopAdvertising();
-            clearTransmitBuffer();
-            pendingEvent = BleEvent::DEVICE_ADDED;
-
-            if (screen != nullptr)
+            if (strlen(centralAddress) > 0 && saveTrustedDevice(centralAddress))
             {
-                screen->print("BT Device Added", 0);
+                isAddingNewDevice = false;
+                addDeviceWindowStartMs = 0;
+                isDeviceConnected = true;
+
+                stopAdvertising();
+                clearTransmitBuffer();
+                pendingEvent = BleEvent::DEVICE_ADDED;
+                Serial.println(F("[BLE] Device added to allowlist and accepted."));
+                return;
             }
-            return;
+            else
+            {
+                Serial.println(F("[BLE] Address not ready or Flash save failed; keeping add-device mode active."));
+                return;
+            }
         }
 
         // 1b. In normal mode, reject unauthorized devices immediately
         if (!isDeviceTrusted(centralAddress))
         {
+            Serial.print(F("[BLE] Central rejected (unauthorized): "));
+            Serial.println(centralAddress);
+            Serial.print(F("[BLE] Stored trusted devices ("));
+            Serial.print(trustedDeviceCount);
+            Serial.println(F("):"));
+            for (uint8_t i = 0; i < trustedDeviceCount; i++)
+            {
+                Serial.print(F("  ["));
+                Serial.print(i);
+                Serial.print(F("] "));
+                Serial.println(trustedDeviceAddresses[i]);
+            }
+
             central.disconnect();
 
             // Resume advertising for authorized devices if applicable
@@ -342,6 +392,8 @@ void BleComms::updateConnectionState()
         }
 
         // 1c. Authorized central device accepted
+        Serial.print(F("[BLE] Central accepted (authorized): "));
+        Serial.println(centralAddress);
         isDeviceConnected = true;
         stopAdvertising();
         clearTransmitBuffer();
@@ -352,6 +404,7 @@ void BleComms::updateConnectionState()
     // 2. Handle disconnected central device
     if (!isCentralCurrentlyConnected && isDeviceConnected)
     {
+        Serial.println(F("[BLE] Central disconnected."));
         isDeviceConnected = false;
         clearTransmitBuffer();
         pendingEvent = BleEvent::DEVICE_DISCONNECTED;
@@ -450,8 +503,6 @@ void BleComms::stopAdvertising()
 {
     BLE.stopAdvertise();
     isAdvertisingActive = false;
-    isAddingNewDevice = false;
-    addDeviceWindowStartMs = 0;
 }
 
 void BleComms::clearTransmitBuffer()
