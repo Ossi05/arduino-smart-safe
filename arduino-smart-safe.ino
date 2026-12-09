@@ -7,6 +7,7 @@
 //   Buzzer                   D2               (P1.11, NRF_P1)
 //   Red LED                  D12              (P1.08, NRF_P1)
 //   Green LED                D13              (P0.13, NRF_P0)
+//   Emergency lock button    A6 -> GND        (P0.28, INPUT_PULLUP)
 // =============================================================================
 
 #include <Arduino.h>

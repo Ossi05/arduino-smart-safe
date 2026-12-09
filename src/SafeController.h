@@ -38,6 +38,9 @@ private:
     static constexpr unsigned long  WRONG_PIN_DISPLAY_DURATION_MS   = 3000;
     static constexpr unsigned long  BLUETOOTH_MESSAGE_DURATION_MS   = 3000;
     static constexpr uint8_t        NO_PAIRING_SECONDS_DISPLAYED    = 0xFF;
+    static constexpr uint8_t        EMERGENCY_LOCK_BUTTON_PIN       = A6;
+
+    static volatile bool emergencyLockRequested;
 
     WatchdogManager &watchdogManager;
     EepromLogger    &logger;
@@ -104,6 +107,8 @@ private:
     void startTimedBluetoothMessage(const char *message);
     void showUnlockToAddBtUI();
     void showAddDeviceUI(uint8_t remainingSeconds);
+
+    static void handleEmergencyLockInterrupt();
 
 public:
     SafeController(WatchdogManager &watchdogManager,

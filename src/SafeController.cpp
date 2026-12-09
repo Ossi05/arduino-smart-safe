@@ -1,6 +1,8 @@
 #include "SafeController.h"
 #include "system/BleComms.h"
 
+volatile bool SafeController::emergencyLockRequested = false;
+
 SafeController::SafeController(WatchdogManager &watchdogManager,
                                EepromLogger &logger,
                                PasswordManager &passwordManager,
@@ -42,6 +44,11 @@ SafeController::SafeController(WatchdogManager &watchdogManager,
 void SafeController::begin()
 {
     // 1. Initialise hardware components
+    pinMode(EMERGENCY_LOCK_BUTTON_PIN, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(EMERGENCY_LOCK_BUTTON_PIN),
+                    SafeController::handleEmergencyLockInterrupt,
+                    FALLING);
+
     servoLock.lock();
     buzzer.begin();
     redLed.begin();
@@ -70,6 +77,19 @@ void SafeController::begin()
 void SafeController::update()
 {
     watchdogManager.resetWatchdog();
+
+    if (emergencyLockRequested)
+    {
+        noInterrupts();
+        bool lockRequested = emergencyLockRequested;
+        emergencyLockRequested = false;
+        interrupts();
+
+        if (lockRequested)
+        {
+            lock();
+        }
+    }
 
     // 2. Update hardware components
     screen.update();
@@ -107,12 +127,23 @@ void SafeController::setBluetoothConnected(bool connected)
 
 void SafeController::lock()
 {
-    // Only transition from states where the servo is open.
-    if (state != SafeState::UNLOCKED && state != SafeState::CHANGING_PASSWORD)
+    // The safe remains physically open while the unlocked status page is active.
+    bool safeWasOpen = state == SafeState::UNLOCKED ||
+                       state == SafeState::CHANGING_PASSWORD ||
+                       (state == SafeState::STATUS_DISPLAY &&
+                        (stateBeforeStatusDisplay == SafeState::UNLOCKED ||
+                         stateBeforeStatusDisplay == SafeState::CHANGING_PASSWORD));
+    if (!safeWasOpen)
     {
         return;
     }
 
+    if (state == SafeState::STATUS_DISPLAY)
+    {
+        statusDisplay.deactivate();
+    }
+
+    resetPinBuffer();
     servoLock.lock();
     state = SafeState::LOCKED;
     isBluetoothScreenActive = false;
@@ -127,6 +158,11 @@ void SafeController::lock()
     showLockedUI();
     buzzer.playLockSound();
     logger.logEvent(LogEventType::DOOR_LOCKED);
+}
+
+void SafeController::handleEmergencyLockInterrupt()
+{
+    emergencyLockRequested = true;
 }
 
 void SafeController::unlock()
